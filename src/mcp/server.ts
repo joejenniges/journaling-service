@@ -5,6 +5,7 @@ import { registerGetContentTool } from "./tools/get-content.js";
 import { registerUpsertTool } from "./tools/upsert.js";
 import { registerDeleteTool } from "./tools/delete.js";
 import { registerUploadJournalsPrompt } from "./prompts/upload-journals.js";
+import { SERVER_INSTRUCTIONS } from "./instructions.js";
 
 /**
  * Create an McpServer instance with all tools and prompts registered.
@@ -12,10 +13,13 @@ import { registerUploadJournalsPrompt } from "./prompts/upload-journals.js";
  * by tools that need it (upsert, delete).
  */
 export function createMcpServer(user: UserInfo): McpServer {
-  const server = new McpServer({
-    name: "journaling-service",
-    version: "1.0.0",
-  });
+  const server = new McpServer(
+    {
+      name: "journaling-service",
+      version: "1.0.0",
+    },
+    { instructions: SERVER_INSTRUCTIONS }
+  );
 
   const getUser = () => user;
 
