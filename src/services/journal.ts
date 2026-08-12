@@ -92,7 +92,11 @@ function extractTitle(content: string, filename: string): string {
 // testable, and avoids trigger debugging. The trigger approach would also struggle to
 // extract section headings from JSONB easily.
 
-function buildSearchVector(title: string, summary: string, sections: JournalSection[], content: string) {
+// Exported so backfills can re-derive the vector with the same weighting as a
+// normal write. Anything recomputing search_vector must call THIS -- a
+// hand-rolled copy in a migration script silently drifts from the real
+// ranking the moment weights change here.
+export function buildSearchVector(title: string, summary: string, sections: JournalSection[], content: string) {
   return sql`(
     setweight(to_tsvector('english', ${title}), 'A') ||
     setweight(to_tsvector('english', ${summary}), 'B') ||
