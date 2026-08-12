@@ -34,23 +34,40 @@ export function parseMarkdownSections(content: string): JournalSection[] {
   // with '#'. Without tracking fences, `# Create the database` inside a code
   // block becomes an H1, polluting the table of contents returned on every
   // read and feeding noise into the search vector (which weights headings).
-  let fenceMarker: string | null = null;
+  //
+  // WHY length matters and not just the character: entries that document
+  // markdown (runbooks pasting a CLAUDE.md template) wrap 3-backtick blocks
+  // inside a 4-backtick block. Comparing only the character makes the inner
+  // ```python close the outer ```` fence, and everything after it is treated
+  // as prose again -- which is exactly how two Python comment lines became
+  // headings in the new-machine runbook. Per CommonMark a closing fence must
+  // use the same character, be AT LEAST as long as the opener, and contain
+  // nothing but fence characters.
+  let fenceChar: string | null = null;
+  let fenceLen = 0;
 
   for (const line of lines) {
-    // Opening fence may carry a language tag (```python); closing fence must
-    // use the same character. Fences can be indented inside list items.
-    const fenceMatch = line.match(/^\s*(`{3,}|~{3,})/);
+    const fenceMatch = line.match(/^\s{0,3}(`{3,}|~{3,})(.*)$/);
     if (fenceMatch) {
-      const marker = fenceMatch[1][0];
-      if (fenceMarker === null) {
-        fenceMarker = marker;
-      } else if (fenceMarker === marker) {
-        fenceMarker = null;
+      const char = fenceMatch[1][0];
+      const len = fenceMatch[1].length;
+      const rest = fenceMatch[2];
+
+      if (fenceChar === null) {
+        // Opening fence. A backtick info string may not contain backticks --
+        // that construct is an inline code span, not a block.
+        if (!(char === "`" && rest.includes("`"))) {
+          fenceChar = char;
+          fenceLen = len;
+        }
+      } else if (char === fenceChar && len >= fenceLen && rest.trim() === "") {
+        fenceChar = null;
+        fenceLen = 0;
       }
       contentLines.push(line);
       continue;
     }
-    if (fenceMarker !== null) {
+    if (fenceChar !== null) {
       contentLines.push(line);
       continue;
     }

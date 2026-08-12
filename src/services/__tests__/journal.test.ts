@@ -162,6 +162,65 @@ SELECT 1;
     expect(sections[0].content).toContain("```sql");
   });
 
+  // Found in production by another machine reading the new-machine runbook:
+  // that entry wraps a CLAUDE.md template (which itself contains ```python
+  // blocks) in a ```` fence. Comparing only the fence character let the inner
+  // 3-backtick fence close the outer 4-backtick one, so Python comments after
+  // it were parsed as H1 headings.
+  it("does not let a shorter inner fence close a longer outer fence", () => {
+    const content = `# Runbook
+
+Paste this into CLAUDE.md:
+
+\`\`\`\`markdown
+## REQUIRED: Journal
+
+Some instructions.
+
+\`\`\`python
+# WHY: retry with backoff - the API rate-limits aggressively
+# and simple retry causes cascading failures
+\`\`\`
+
+### Nested Heading That Is Only An Example
+\`\`\`\`
+
+## Real Section After`;
+
+    const sections = parseMarkdownSections(content);
+    expect(sections.map((s) => s.heading)).toEqual(["Runbook", "Real Section After"]);
+  });
+
+  it("requires a bare closing fence (info string does not close)", () => {
+    const content = `# Title
+
+\`\`\`js
+const x = 1;
+\`\`\`ruby
+# still inside, this is not a closer
+\`\`\`
+
+## After`;
+
+    const sections = parseMarkdownSections(content);
+    expect(sections.map((s) => s.heading)).toEqual(["Title", "After"]);
+  });
+
+  it("treats a backtick run with backticks after it as an inline span, not a fence", () => {
+    // Documenting fence syntax mid-prose is common in these journals; a line
+    // like ```` `+"`"+`something` ```` must not open a block.
+    const content = [
+      "# Title",
+      "",
+      "The pattern is ```` ^\\s*(```|~~~) ```` in the scanner.",
+      "",
+      "## After",
+    ].join("\n");
+
+    const sections = parseMarkdownSections(content);
+    expect(sections.map((s) => s.heading)).toEqual(["Title", "After"]);
+  });
+
   it("does not swallow later headings when a fence is left unclosed", () => {
     // Malformed input shouldn't silently eat the rest of the document's
     // structure -- but an unclosed fence genuinely has no end, so the honest
