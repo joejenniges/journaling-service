@@ -29,8 +29,32 @@ export function parseMarkdownSections(content: string): JournalSection[] {
   let currentSection: Partial<JournalSection> | null = null;
   let contentLines: string[] = [];
   let index = 0;
+  // WHY: journals in this corpus are code-heavy -- the convention actively
+  // encourages pasting shell/python/SQL snippets, and those comments start
+  // with '#'. Without tracking fences, `# Create the database` inside a code
+  // block becomes an H1, polluting the table of contents returned on every
+  // read and feeding noise into the search vector (which weights headings).
+  let fenceMarker: string | null = null;
 
   for (const line of lines) {
+    // Opening fence may carry a language tag (```python); closing fence must
+    // use the same character. Fences can be indented inside list items.
+    const fenceMatch = line.match(/^\s*(`{3,}|~{3,})/);
+    if (fenceMatch) {
+      const marker = fenceMatch[1][0];
+      if (fenceMarker === null) {
+        fenceMarker = marker;
+      } else if (fenceMarker === marker) {
+        fenceMarker = null;
+      }
+      contentLines.push(line);
+      continue;
+    }
+    if (fenceMarker !== null) {
+      contentLines.push(line);
+      continue;
+    }
+
     const headingMatch = line.match(/^(#{1,6})\s+(.+)$/);
     if (headingMatch) {
       if (currentSection) {

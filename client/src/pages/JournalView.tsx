@@ -38,7 +38,10 @@ export default function JournalView() {
 
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-[1fr_280px]">
-      <div>
+      {/* WHY min-w-0: a grid item defaults to min-width:auto, so a wide code
+          block refuses to shrink below its intrinsic width and stretches this
+          column -- taking the page's horizontal scrollbar with it. */}
+      <div className="min-w-0">
         <MarkdownView content={journal.content} />
       </div>
 

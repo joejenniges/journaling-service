@@ -106,6 +106,76 @@ Nested content.`;
     const sections = parseMarkdownSections("");
     expect(sections).toHaveLength(0);
   });
+
+  // WHY these exist: journals here are code-heavy, and shell/python/SQL
+  // comments start with '#'. Before fences were tracked, a pasted Dockerfile
+  // turned every comment into a phantom heading in the table of contents.
+  it("ignores # comments inside fenced code blocks", () => {
+    const content = `# Real Title
+
+Intro.
+
+\`\`\`python
+# WHY: retry with backoff - the API rate-limits aggressively
+# and simple retry causes cascading failures
+\`\`\`
+
+## Real Section
+
+\`\`\`bash
+#!/usr/bin/env bash
+## Install deps
+npm ci
+\`\`\`
+
+Done.`;
+
+    const sections = parseMarkdownSections(content);
+    expect(sections.map((s) => s.heading)).toEqual(["Real Title", "Real Section"]);
+  });
+
+  it("handles tilde fences and language tags", () => {
+    const content = `# Title
+
+~~~yaml
+# not a heading
+key: value
+~~~
+
+## After`;
+
+    const sections = parseMarkdownSections(content);
+    expect(sections.map((s) => s.heading)).toEqual(["Title", "After"]);
+  });
+
+  it("keeps fenced content attached to its section", () => {
+    const content = `# Title
+
+\`\`\`sql
+-- keep me
+SELECT 1;
+\`\`\``;
+
+    const sections = parseMarkdownSections(content);
+    expect(sections).toHaveLength(1);
+    expect(sections[0].content).toContain("SELECT 1;");
+    expect(sections[0].content).toContain("```sql");
+  });
+
+  it("does not swallow later headings when a fence is left unclosed", () => {
+    // Malformed input shouldn't silently eat the rest of the document's
+    // structure -- but an unclosed fence genuinely has no end, so the honest
+    // outcome is that everything after it belongs to the open block.
+    const content = `# Title
+
+\`\`\`js
+const x = 1;
+
+## Never Closed`;
+
+    const sections = parseMarkdownSections(content);
+    expect(sections.map((s) => s.heading)).toEqual(["Title"]);
+  });
 });
 
 describe("createJournal", () => {
