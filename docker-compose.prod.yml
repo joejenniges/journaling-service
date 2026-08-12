@@ -1,0 +1,54 @@
+# Production: app only. Postgres is mva-manager's container on the same server
+# (service `postgres` on the external mva-manager_default network), with a
+# dedicated `journaling` database. See DEPLOY.md for the one-time createdb.
+# Expects .env with: GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, ADMIN_EMAILS,
+# SERVER_URL, POSTGRES_USER, POSTGRES_PASS (mva postgres credentials).
+services:
+  app:
+    build:
+      context: .
+      args:
+        VITE_GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID}
+    container_name: journaling-app
+    # WHY 127.0.0.1: all traffic goes through nginx (SSL termination); binding
+    # to localhost prevents bypassing it. 3400 because 3100 (mva), 3200
+    # (blanket) and 3300 (uploader) are already taken on this box -- note the
+    # app's own default is 3100, so PORT below is load-bearing.
+    ports:
+      - "127.0.0.1:3400:3400"
+    environment:
+      NODE_ENV: production
+      PORT: 3400
+      # WHY "postgres" host: that's the mva-manager compose service name,
+      # resolvable because this container joins mva-manager's network below.
+      DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASS}@postgres:5432/journaling
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET}
+      # WHY blank ALLOWED_DOMAIN: single-user deployment on a personal gmail
+      # account. Access is exactly ADMIN_EMAILS. Setting a domain here would
+      # admit every account in it.
+      ALLOWED_DOMAIN: ""
+      ADMIN_EMAILS: ${ADMIN_EMAILS}
+      SERVER_URL: ${SERVER_URL}
+    networks:
+      - mva-manager_default
+    restart: unless-stopped
+    healthcheck:
+      # WHY node -e over wget/curl: neither is installed in node:22-slim.
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://localhost:3400/api/v1/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+networks:
+  # mva-manager's compose project network; must exist (mva stack running)
+  # before this app starts.
+  mva-manager_default:
+    external: true

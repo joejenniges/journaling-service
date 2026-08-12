@@ -68,7 +68,28 @@ npm run db:studio      # Open Drizzle Studio GUI
 
 The server runs on port 3100 (configurable via `PORT` env var). In development, run backend and Vite client in separate terminals. The Vite dev server proxies `/api` to the backend.
 
-For REST API dev, pass `X-Dev-User: dev@jennig.es` header to bypass Google OAuth. For the React UI, set `VITE_GOOGLE_CLIENT_ID` to enable Google Sign-In.
+For REST API dev, pass an `X-Dev-User: <email>` header to bypass Google OAuth -- the address still has to pass the allowlist (see Access control below), so use one from `ADMIN_EMAILS`. For the React UI, set `VITE_GOOGLE_CLIENT_ID` to enable Google Sign-In.
+
+Tests need a PostgreSQL with **pgvector** (migration 0000 declares `embedding vector(1536)`). The shared dev container at `~/repos/shared-postgres` runs `pgvector/pgvector:pg17`:
+
+```bash
+TEST_DATABASE_URL="postgresql://dev:dev@localhost:5432/journaling-service-test" npm test
+```
+
+## Access control
+
+Two independent gates, both checked in `extractUserInfo` (`src/middleware/auth.ts`):
+
+- `ALLOWED_DOMAIN` admits every account in one Google Workspace domain.
+- `ADMIN_EMAILS` admits specific addresses, and those users also bypass ownership checks.
+
+Leaving `ALLOWED_DOMAIN` blank narrows access to `ADMIN_EMAILS` alone -- the single-user deployment shape (a personal gmail account has no domain worth gating on). With both blank nobody can sign in; that is deliberate, so an unconfigured server is never open to every Google account. Emails are lowercased before every comparison, since Google echoes back whatever casing was typed and `userId` is derived from the local part.
+
+`provider.ts` only sends Google's `hd` parameter when `ALLOWED_DOMAIN` is set -- sending it on a gmail deployment would make sign-in impossible.
+
+## Deployment
+
+Live at https://journal.jennig.es on the mva-manager VPS, port 3400, sharing that server's postgres. See `DEPLOY.md`.
 
 **Endpoints:**
 - Web UI: `http://localhost:3100/` (or `http://localhost:5173/` in Vite dev)

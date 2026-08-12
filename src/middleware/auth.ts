@@ -82,12 +82,23 @@ async function verifyGoogleToken(
 }
 
 export function extractUserInfo(email: string): UserInfo {
-  const [userId, domain] = email.split("@");
+  // Normalize before every comparison: Google echoes back whatever casing the
+  // user typed, and userId is derived from this, so unnormalized input would
+  // fork one person's journals across "Joe@" and "joe@".
+  const normalized = email.trim().toLowerCase();
+  const [userId, domain] = normalized.split("@");
   if (!userId || !domain) throw new Error(`Invalid email format: ${email}`);
 
-  if (domain !== config.allowedDomain) {
-    throw new AppError(403, ERROR_CODES.FORBIDDEN, `Domain ${domain} is not allowed`);
+  // WHY two gates: ALLOWED_DOMAIN admits an entire Google Workspace domain,
+  // which is meaningless for a single-user deployment on a personal gmail
+  // account. Leaving it blank narrows access to ADMIN_EMAILS alone. With both
+  // unset nobody gets in -- an unconfigured server must never be open to every
+  // Google account on the internet.
+  const domainAllowed = config.allowedDomain !== "" && domain === config.allowedDomain;
+  const adminAllowed = config.adminEmails.includes(normalized);
+  if (!domainAllowed && !adminAllowed) {
+    throw new AppError(403, ERROR_CODES.FORBIDDEN, `${normalized} is not allowed`);
   }
 
-  return { userId, email, domain };
+  return { userId, email: normalized, domain };
 }
