@@ -4,6 +4,7 @@ import { api, ApiError } from "../api";
 import { useAuth } from "../auth";
 import type { JournalDetail } from "../types";
 import MarkdownView from "../components/MarkdownView";
+import { makeSlugger } from "../lib/slug";
 
 export default function JournalView() {
   const { id } = useParams<{ id: string }>();
@@ -36,6 +37,12 @@ export default function JournalView() {
   const isOwner = user?.userId === journal.path.split("/")[0];
   const canEdit = isOwner || user?.isAdmin;
 
+  // Slugs must be generated in document order with the same slugger the
+  // renderer uses, so duplicate headings ("## Opinion" appears in several
+  // entries) get matching -2/-3 suffixes on both sides.
+  const slug = makeSlugger();
+  const sectionLinks = journal.sections.map((s) => ({ ...s, slug: slug(s.heading) }));
+
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-[1fr_280px]">
       {/* WHY min-w-0: a grid item defaults to min-width:auto, so a wide code
@@ -45,7 +52,15 @@ export default function JournalView() {
         <MarkdownView content={journal.content} />
       </div>
 
-      <aside className="space-y-4">
+      {/* WHY sticky + self-start: a grid item stretches to the row height by
+          default, and a stretched item can't stick -- it has no free space to
+          move within. self-start shrinks it to its content so `sticky` has
+          somewhere to travel. Only from `lg` up, where the sidebar is actually
+          beside the content rather than stacked above it.
+          max-h/overflow-y: entries here run to 20+ sections, which would
+          otherwise make the sidebar taller than the viewport and strand the
+          bottom of the list permanently out of reach. */}
+      <aside className="space-y-4 lg:sticky lg:top-4 lg:max-h-[calc(100vh-2rem)] lg:self-start lg:overflow-y-auto">
         <div className="rounded-lg border border-gray-200 bg-white p-4">
           <h2 className="mb-3 text-sm font-semibold text-gray-900">Details</h2>
           <dl className="space-y-2 text-sm">
@@ -84,9 +99,17 @@ export default function JournalView() {
                 <dt className="text-gray-500">Sections</dt>
                 <dd>
                   <ul className="mt-1 space-y-0.5">
-                    {journal.sections.map((s) => (
-                      <li key={s.index} className="text-xs text-gray-600" style={{ paddingLeft: `${(s.level - 1) * 0.75}rem` }}>
-                        {s.heading}
+                    {sectionLinks.map((s) => (
+                      <li key={s.index} style={{ paddingLeft: `${(s.level - 1) * 0.75}rem` }}>
+                        {/* Plain anchor rather than a router Link: this is
+                            in-page navigation, and a real href keeps
+                            middle-click and copy-link working. */}
+                        <a
+                          href={`#${s.slug}`}
+                          className="block rounded px-1 py-0.5 text-xs text-gray-600 hover:bg-gray-100 hover:text-gray-900"
+                        >
+                          {s.heading}
+                        </a>
                       </li>
                     ))}
                   </ul>
