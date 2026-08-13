@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { eq, and } from "drizzle-orm";
+import { eq, and, inArray } from "drizzle-orm";
 import { oauthTokens } from "../db/schema/index.js";
 import { getDb } from "../db/connection.js";
 import { extractUserInfo } from "../middleware/auth.js";
@@ -26,10 +26,27 @@ export async function createSession(user: UserInfo): Promise<{ token: string; ex
   return { token, expiresAt };
 }
 
+/**
+ * Accepts both web-UI session tokens and MCP OAuth **access** tokens.
+ *
+ * WHY access tokens count: they are issued by this server, carry
+ * journals:read/journals:write, and are exactly the authority these endpoints
+ * need -- but REST used to check `type='session'` only, so a perfectly valid,
+ * unexpired MCP token got "Invalid or expired token". Both types are bare
+ * UUIDs, so nothing about the token told the caller which kind they held, and
+ * the natural next step (re-checking expiry and scopes) leads nowhere. This
+ * also removes the reason bulk imports had to mint a session row by hand.
+ *
+ * Refresh tokens stay rejected: they exist to obtain access tokens, not to
+ * authorize requests.
+ */
 export async function verifySession(token: string): Promise<UserInfo | null> {
   const db = getDb();
   const row = await db.query.oauthTokens.findFirst({
-    where: and(eq(oauthTokens.token, token), eq(oauthTokens.type, "session")),
+    where: and(
+      eq(oauthTokens.token, token),
+      inArray(oauthTokens.type, ["session", "access"]),
+    ),
   });
   if (!row) return null;
   if (new Date() > row.expiresAt) {

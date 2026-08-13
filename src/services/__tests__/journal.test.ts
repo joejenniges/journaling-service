@@ -11,7 +11,9 @@ import {
   updateJournal,
   deleteJournal,
   parseMarkdownSections,
+  normalizeLineEndings,
 } from "../journal.js";
+import { normalizeTagList } from "../../schemas.js";
 
 // Mock the db module to use our test database
 import { vi } from "vitest";
@@ -69,6 +71,43 @@ afterAll(async () => {
 beforeEach(async () => {
   await db.delete(journalVersions);
   await db.delete(journals);
+});
+
+describe("normalizeLineEndings", () => {
+  // WHY: the Mac writes LF, the Windows box CRLF. Without folding, the same
+  // entry synced from both is byte-different, and a sync client rediscovers
+  // a full set of phantom conflicts on every run.
+  it("folds CRLF and lone CR to LF", () => {
+    expect(normalizeLineEndings("a\r\nb\rc\nd")).toBe("a\nb\nc\nd");
+  });
+
+  it("leaves LF-only content untouched", () => {
+    expect(normalizeLineEndings("a\nb\n")).toBe("a\nb\n");
+  });
+});
+
+describe("normalizeTagList", () => {
+  it("lowercases, trims, and hyphenates whitespace", () => {
+    expect(normalizeTagList([" Docker ", "Bug Fix", "REACT"])).toEqual([
+      "docker",
+      "bug-fix",
+      "react",
+    ]);
+  });
+
+  it("dedupes case-variants while preserving order", () => {
+    expect(normalizeTagList(["Docker", "docker", "postgres"])).toEqual(["docker", "postgres"]);
+  });
+
+  it("drops entries that are empty after trimming", () => {
+    expect(normalizeTagList(["  ", "react"])).toEqual(["react"]);
+  });
+
+  // Deliberate non-goal: folding synonyms is the author's call, not a
+  // validator's. This test pins that decision so nobody "improves" it.
+  it("does not fold synonyms", () => {
+    expect(normalizeTagList(["tests", "testing"])).toEqual(["tests", "testing"]);
+  });
 });
 
 describe("parseMarkdownSections", () => {
@@ -268,6 +307,78 @@ describe("createJournal", () => {
 
     await createJournal(params, testUser);
     await expect(createJournal(params, testUser)).rejects.toThrow(/already exists/);
+  });
+
+  // WHY: a sync client that hits the conflict needs the existing id to compare
+  // or update. Without it in the payload the only route was guessing search
+  // terms and matching the returned path.
+  it("includes the existing entry's id in the conflict details", async () => {
+    const params = {
+      project: "vlms",
+      filename: "2026-02-06-01-conflict-details.md",
+      content: "# Conflict",
+      summary: "Test",
+      tags: [],
+    };
+
+    const first = await createJournal(params, testUser);
+    await expect(createJournal(params, testUser)).rejects.toMatchObject({
+      statusCode: 409,
+      details: { id: first.id, path: first.path },
+    });
+  });
+
+  // WHY: bulk imports must preserve real authoring dates or six months of
+  // history collapses into the import afternoon and recency ordering breaks.
+  it("honours a supplied createdAt and matches updatedAt to it", async () => {
+    const when = new Date("2026-02-16T03:00:00.000Z");
+    const result = await createJournal(
+      {
+        project: "mva-manager",
+        filename: "2026-02-16-03-imported.md",
+        content: "# Imported\n\nFrom another machine.",
+        summary: "An entry imported with its original date",
+        tags: [],
+        createdAt: when,
+      },
+      testUser,
+    );
+
+    expect(new Date(result.createdAt).toISOString()).toBe(when.toISOString());
+    expect(new Date(result.updatedAt).toISOString()).toBe(when.toISOString());
+  });
+
+  it("defaults createdAt to now when not supplied", async () => {
+    const before = Date.now();
+    const result = await createJournal(
+      {
+        project: "test",
+        filename: "2026-02-06-01-default-date.md",
+        content: "# Now",
+        summary: "Test",
+        tags: [],
+      },
+      testUser,
+    );
+
+    expect(new Date(result.createdAt).getTime()).toBeGreaterThanOrEqual(before - 1000);
+  });
+
+  it("stores content with normalized line endings", async () => {
+    const result = await createJournal(
+      {
+        project: "test",
+        filename: "2026-02-06-01-crlf.md",
+        content: "# CRLF\r\n\r\nWindows wrote this.\r\n",
+        summary: "Line ending normalization",
+        tags: [],
+      },
+      testUser,
+    );
+
+    const fetched = await getContent(result.id);
+    expect(fetched.content).not.toContain("\r");
+    expect(fetched.content).toContain("# CRLF\n");
   });
 
   it("extracts title from first heading", async () => {

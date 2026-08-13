@@ -20,18 +20,24 @@ export function registerSearchTool(server: McpServer): void {
           .number()
           .int()
           .min(1)
-          .max(50)
+          .max(100)
           .default(10)
-          .describe("Max results to return (default: 10)"),
+          .describe("Max results per page (default: 10, max: 100)"),
+        page: z
+          .number()
+          .int()
+          .min(1)
+          .default(1)
+          .describe("1-based page number. Use with limit to walk past the first page of results."),
       },
     },
-    async ({ query, tags, project, userId, limit }) => {
+    async ({ query, tags, project, userId, limit, page }) => {
       const results = await searchService.search({
         q: query,
         tags: tags?.join(","),
         project,
         userId,
-        page: 1,
+        page: page ?? 1,
         limit: limit ?? 10,
       });
 
@@ -52,11 +58,19 @@ export function registerSearchTool(server: McpServer): void {
         )
         .join("\n\n");
 
+      const shown = (results.page - 1) * results.limit + results.results.length;
+      const more =
+        shown < results.total
+          ? `\n\nShowing ${shown} of ${results.total}. Pass page: ${results.page + 1} for more.`
+          : "";
+
       return {
         content: [
           {
             type: "text" as const,
-            text: `Found ${results.total} result(s) (showing ${results.results.length}):\n\n${formatted}`,
+            text:
+              `Found ${results.total} result(s) (showing ${results.results.length} ` +
+              `on page ${results.page}):\n\n${formatted}${more}`,
           },
         ],
       };

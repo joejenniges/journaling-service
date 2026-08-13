@@ -122,6 +122,19 @@ export function buildSearchVector(title: string, summary: string, sections: Jour
   )`;
 }
 
+/**
+ * WHY normalize line endings on write: machines disagree. The Mac uploads LF,
+ * the Windows box CRLF, and the same entry synced from both is byte-different
+ * while being semantically identical. Any sync client that compares content
+ * then rediscovers a full set of phantom conflicts on every run -- during the
+ * second machine's migration this misclassified 79 entries as conflicts.
+ * Markdown assigns no meaning to \r, so folding to LF costs nothing and makes
+ * cross-machine comparison work by default.
+ */
+export function normalizeLineEndings(content: string): string {
+  return content.replace(/\r\n?/g, "\n");
+}
+
 // --- CRUD Operations ---
 
 export async function createJournal(
@@ -130,18 +143,30 @@ export async function createJournal(
 ): Promise<GetContentResponse> {
   const db = getDb();
   const path = `${user.userId}/${params.project}/${params.filename}`;
+  const content = normalizeLineEndings(params.content);
 
   // Check for duplicate path
   const existing = await db.query.journals.findFirst({
     where: and(eq(journals.path, path), eq(journals.deleted, false)),
   });
   if (existing) {
-    throw new AppError(409, ERROR_CODES.CONFLICT, `Journal already exists at path: ${path}`);
+    // WHY the details payload: a sync client that hits this conflict needs the
+    // existing entry's id to compare content or update it, and the only other
+    // route was guessing at search text and matching the returned path. The
+    // server can answer exactly; make it.
+    throw new AppError(
+      409,
+      ERROR_CODES.CONFLICT,
+      `Journal already exists at path: ${path}`,
+      { id: existing.id, path, updatedAt: existing.updatedAt.toISOString(), version: existing.version },
+    );
   }
 
-  const title = params.title || extractTitle(params.content, params.filename);
-  const sections = parseMarkdownSections(params.content);
+  const title = params.title || extractTitle(content, params.filename);
+  const sections = parseMarkdownSections(content);
   const now = new Date();
+  // Callers may supply the original authoring time when importing history.
+  const createdAt = params.createdAt ?? now;
 
   const [row] = await db.insert(journals).values({
     userId: user.userId,
@@ -150,16 +175,19 @@ export async function createJournal(
     path,
     title,
     summary: params.summary,
-    content: params.content,
+    content,
     sections,
     tags: params.tags,
     creator: user.email,
-    createdAt: now,
-    updatedAt: now,
+    createdAt,
+    // WHY updatedAt tracks createdAt on import: an entry imported with its
+    // real date must not sort as "just updated" -- ordering by updatedAt is
+    // how session-start recency works.
+    updatedAt: createdAt,
     deleted: false,
     deletedAt: null,
     version: 1,
-    searchVector: buildSearchVector(title, params.summary, sections, params.content),
+    searchVector: buildSearchVector(title, params.summary, sections, content),
   }).returning();
 
   return formatResponse(row);
@@ -252,12 +280,14 @@ export async function updateJournal(
   let newSections = existingSections;
 
   if (params.content !== undefined) {
-    newContent = params.content;
-    update.content = params.content;
-    newSections = parseMarkdownSections(params.content);
+    // Same LF folding as create -- otherwise an entry's line endings depend on
+    // which machine last edited it.
+    newContent = normalizeLineEndings(params.content);
+    update.content = newContent;
+    newSections = parseMarkdownSections(newContent);
     update.sections = newSections;
     if (!params.title) {
-      newTitle = extractTitle(params.content, existing.filename);
+      newTitle = extractTitle(newContent, existing.filename);
       update.title = newTitle;
     }
   }

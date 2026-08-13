@@ -61,6 +61,19 @@ MIN_WORK_HITS = 2
 MAX_TECH_TAGS = 6
 MAX_WORK_TAGS = 3
 
+# WHY this map exists: lowercasing a directory name is NOT canonicalization,
+# and it gives false confidence that it is. The Windows box had both
+# `homeassistant/` and `home-assistant/` as local directories -- both pass the
+# server's lowercase-and-hyphens validation, so they import as two separate
+# projects for one project, permanently, and nothing can tell they're the same.
+#
+# ADD TO THIS MAP when migrating a new machine. Check the directory listing
+# against the projects already in the service (list-journals, or the web UI)
+# before running, and map every spelling variant to the name already in use.
+NORMALIZE_PROJECT = {
+    "homeassistant": "home-assistant",
+}
+
 
 def derive_summary(text: str) -> str:
     """First real prose paragraph after the title -- these journals open with
@@ -159,12 +172,15 @@ for proj_dir in sorted(os.listdir(ROOT)):
     full = os.path.join(ROOT, proj_dir)
     if not os.path.isdir(full):
         continue
-    project = proj_dir.lower()  # schema requires lowercase project names
+    # Lowercase, THEN fold known spelling variants -- see NORMALIZE_PROJECT.
+    project = NORMALIZE_PROJECT.get(proj_dir.lower(), proj_dir.lower())
     for fname in sorted(os.listdir(full)):
         if not fname.endswith(".md"):
             continue  # PNG attachments can't be represented; they stay local
         path = os.path.join(full, fname)
-        content = open(path, encoding="utf-8").read()
+        # newline="" would preserve CRLF; the server folds to LF on write, and
+        # matching that here keeps local/remote byte-comparable.
+        content = open(path, encoding="utf-8").read().replace("\r\n", "\n").replace("\r", "\n")
         if not content.strip():
             print(f"SKIP empty  {project}/{fname}")
             skipped += 1
@@ -175,6 +191,12 @@ for proj_dir in sorted(os.listdir(ROOT)):
             "content": content,
             "summary": derive_summary(content),
             "tags": derive_tags(project, content),
+            # WHY: preserves real chronology at import time. Without it every
+            # entry is stamped "now" and the whole corpus reads as written
+            # today, which breaks recency ordering. NN becomes an hour offset
+            # so same-day entries keep their order. Previously this needed a
+            # raw SQL UPDATE after the fact.
+            "createdAt": f"{fname[:10]}T{int(fname[11:13]) % 24:02d}:00:00Z",
         }
         if DRY:
             print(f"[dry] {project}/{fname}\n      tags={payload['tags']}\n      {payload['summary'][:150]}")
