@@ -64,7 +64,8 @@ export function requireOwnership(userIdParam?: string) {
 async function verifyGoogleToken(
   token: string,
 ): Promise<UserInfo> {
-  // Try as ID token first
+  // Try as ID token first. verifyIdToken checks the audience itself, so this
+  // branch is only ever satisfied by a token minted for our own client.
   try {
     const ticket = await oauthClient.verifyIdToken({
       idToken: token,
@@ -73,12 +74,58 @@ async function verifyGoogleToken(
     const payload = ticket.getPayload();
     if (!payload?.email) throw new Error("No email in token payload");
     return extractUserInfo(payload.email);
-  } catch {
-    // Fall back to access token verification
+  } catch (err) {
+    // A rejected allowlist is a decision, not a failed parse. Without this the
+    // 403 gets swallowed and retried as an access token, turning a clear
+    // "not allowed" into a generic 401.
+    if (err instanceof AppError) throw err;
+
+    // Fall back to access token verification: the browser login uses
+    // useGoogleLogin, which hands back an access token rather than an ID token.
     const tokenInfo = await oauthClient.getTokenInfo(token);
-    if (!tokenInfo.email) throw new Error("No email in token info");
-    return extractUserInfo(tokenInfo.email);
+    return userFromTokenInfo(tokenInfo);
   }
+}
+
+/**
+ * Turns Google's tokeninfo response into a user, refusing anything not minted
+ * for this application.
+ *
+ * WHY the audience check: getTokenInfo only asks Google to describe a token.
+ * Google will describe an access token issued to ANY client, and the response
+ * still carries the user's email. Without comparing `aud` to our own client id,
+ * a token minted for some unrelated application the user happened to sign into
+ * would authenticate as that user here -- the holder of any other Google OAuth
+ * client could read and write their entire journal corpus. The ID-token branch
+ * above never had this problem because verifyIdToken takes an audience.
+ *
+ * Exported so the rule is testable without a live Google round trip.
+ */
+export function userFromTokenInfo(tokenInfo: {
+  aud?: string;
+  email?: string | undefined;
+  email_verified?: boolean | undefined;
+}): UserInfo {
+  // Fail closed on a missing aud as well as a mismatched one: an empty
+  // configured client id must not turn into a wildcard.
+  if (!config.googleClientId || tokenInfo.aud !== config.googleClientId) {
+    throw new AppError(
+      401,
+      ERROR_CODES.UNAUTHORIZED,
+      "Token was not issued for this application",
+    );
+  }
+
+  if (!tokenInfo.email) throw new Error("No email in token info");
+
+  // Only an explicit false is a rejection. Access is keyed on the email
+  // address, so an unverified one is an address the account never proved it
+  // owns; absent means Google did not say, which is the historical shape.
+  if (tokenInfo.email_verified === false) {
+    throw new AppError(401, ERROR_CODES.UNAUTHORIZED, "Email address is not verified");
+  }
+
+  return extractUserInfo(tokenInfo.email);
 }
 
 export function extractUserInfo(email: string): UserInfo {

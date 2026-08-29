@@ -82,3 +82,81 @@ describe("extractUserInfo access control", () => {
     expect(() => extract("not-an-email")).toThrow(/Invalid email format/);
   });
 });
+
+/**
+ * The audience check. Same module-reload dance as above, because config.ts
+ * freezes GOOGLE_CLIENT_ID at import time.
+ */
+async function loadUserFromTokenInfo(env: {
+  GOOGLE_CLIENT_ID?: string;
+  ADMIN_EMAILS?: string;
+}) {
+  vi.resetModules();
+  process.env.GOOGLE_CLIENT_ID = env.GOOGLE_CLIENT_ID ?? "";
+  process.env.ALLOWED_DOMAIN = "";
+  process.env.ADMIN_EMAILS = env.ADMIN_EMAILS ?? "owner@gmail.com";
+  const mod = await import("../auth.js");
+  return mod.userFromTokenInfo;
+}
+
+const OURS = "ours.apps.googleusercontent.com";
+
+describe("userFromTokenInfo audience verification", () => {
+  it("accepts a token minted for this application", async () => {
+    const fromTokenInfo = await loadUserFromTokenInfo({ GOOGLE_CLIENT_ID: OURS });
+
+    expect(fromTokenInfo({ aud: OURS, email: "owner@gmail.com" }).email).toBe("owner@gmail.com");
+  });
+
+  // The vulnerability this exists to close. getTokenInfo happily describes an
+  // access token issued to any client, and the response still carries the
+  // user's real email -- so any other Google app the user signs into would
+  // otherwise be able to authenticate as them here.
+  it("rejects a token minted for a different application, even with an allowed email", async () => {
+    const fromTokenInfo = await loadUserFromTokenInfo({ GOOGLE_CLIENT_ID: OURS });
+
+    expect(() =>
+      fromTokenInfo({ aud: "someone-elses.apps.googleusercontent.com", email: "owner@gmail.com" }),
+    ).toThrow(/not issued for this application/);
+  });
+
+  it("rejects a token with no audience at all", async () => {
+    const fromTokenInfo = await loadUserFromTokenInfo({ GOOGLE_CLIENT_ID: OURS });
+
+    expect(() => fromTokenInfo({ email: "owner@gmail.com" })).toThrow(
+      /not issued for this application/,
+    );
+  });
+
+  // An unconfigured client id must not become a wildcard that matches an
+  // absent aud.
+  it("rejects everything when GOOGLE_CLIENT_ID is unset", async () => {
+    const fromTokenInfo = await loadUserFromTokenInfo({ GOOGLE_CLIENT_ID: "" });
+
+    expect(() => fromTokenInfo({ aud: "", email: "owner@gmail.com" })).toThrow(
+      /not issued for this application/,
+    );
+    expect(() => fromTokenInfo({ email: "owner@gmail.com" })).toThrow(
+      /not issued for this application/,
+    );
+  });
+
+  it("still applies the allowlist after the audience passes", async () => {
+    const fromTokenInfo = await loadUserFromTokenInfo({ GOOGLE_CLIENT_ID: OURS });
+
+    expect(() => fromTokenInfo({ aud: OURS, email: "stranger@gmail.com" })).toThrow(/not allowed/);
+  });
+
+  it("rejects an unverified email but accepts one Google did not comment on", async () => {
+    const fromTokenInfo = await loadUserFromTokenInfo({ GOOGLE_CLIENT_ID: OURS });
+
+    expect(() =>
+      fromTokenInfo({ aud: OURS, email: "owner@gmail.com", email_verified: false }),
+    ).toThrow(/not verified/);
+
+    expect(fromTokenInfo({ aud: OURS, email: "owner@gmail.com" }).email).toBe("owner@gmail.com");
+    expect(
+      fromTokenInfo({ aud: OURS, email: "owner@gmail.com", email_verified: true }).email,
+    ).toBe("owner@gmail.com");
+  });
+});
