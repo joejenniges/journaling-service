@@ -2,6 +2,10 @@ import type { Response } from "express";
 import type { OAuthServerProvider, AuthorizationParams } from "@modelcontextprotocol/sdk/server/auth/provider.js";
 import type { OAuthClientInformationFull, OAuthTokens, OAuthTokenRevocationRequest } from "@modelcontextprotocol/sdk/shared/auth.js";
 import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
+// WHY: The SDK's token handler and bearer middleware turn any non-OAuthError into a
+// 500 server_error. Clients only re-authenticate on invalid_grant / 401 invalid_token,
+// so throwing a plain Error for an expired token leaves them stuck on a 500 forever.
+import { InvalidGrantError, InvalidTokenError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 import { config } from "../../config.js";
 import { logger } from "../../logger.js";
 import { extractUserInfo } from "../../middleware/auth.js";
@@ -75,7 +79,7 @@ export class GoogleDelegatingOAuthProvider implements OAuthServerProvider {
   ): Promise<string> {
     const codeData = await this.codes.get(authorizationCode);
     if (!codeData) {
-      throw new Error("Invalid or expired authorization code");
+      throw new InvalidGrantError("Invalid or expired authorization code");
     }
     return codeData.codeChallenge;
   }
@@ -93,11 +97,11 @@ export class GoogleDelegatingOAuthProvider implements OAuthServerProvider {
   ): Promise<OAuthTokens> {
     const codeData = await this.codes.consume(authorizationCode);
     if (!codeData) {
-      throw new Error("Invalid or expired authorization code");
+      throw new InvalidGrantError("Invalid or expired authorization code");
     }
 
     if (codeData.clientId !== client.client_id) {
-      throw new Error("Authorization code was not issued to this client");
+      throw new InvalidGrantError("Authorization code was not issued to this client");
     }
 
     const accessToken = await this.tokens.createAccessToken(
@@ -134,11 +138,11 @@ export class GoogleDelegatingOAuthProvider implements OAuthServerProvider {
   ): Promise<OAuthTokens> {
     const tokenData = await this.tokens.get(refreshToken);
     if (!tokenData || tokenData.type !== "refresh") {
-      throw new Error("Invalid or expired refresh token");
+      throw new InvalidGrantError("Invalid or expired refresh token");
     }
 
     if (tokenData.clientId !== client.client_id) {
-      throw new Error("Refresh token was not issued to this client");
+      throw new InvalidGrantError("Refresh token was not issued to this client");
     }
 
     // Invalidate old refresh token (rotation)
@@ -179,7 +183,7 @@ export class GoogleDelegatingOAuthProvider implements OAuthServerProvider {
   async verifyAccessToken(token: string): Promise<AuthInfo> {
     const tokenData = await this.tokens.get(token);
     if (!tokenData || tokenData.type !== "access") {
-      throw new Error("Invalid or expired access token");
+      throw new InvalidTokenError("Invalid or expired access token");
     }
 
     const user = extractUserInfo(tokenData.userEmail);
