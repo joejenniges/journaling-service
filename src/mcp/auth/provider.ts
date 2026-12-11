@@ -10,7 +10,7 @@ import { config } from "../../config.js";
 import { logger } from "../../logger.js";
 import { extractUserInfo } from "../../middleware/auth.js";
 import {
-  MongoClientsStore,
+  PostgresClientsStore,
   AuthCodesStore,
   TokensStore,
   PendingAuthorizationsStore,
@@ -24,7 +24,7 @@ const GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
 // --- Provider Implementation ---
 
 export class GoogleDelegatingOAuthProvider implements OAuthServerProvider {
-  readonly clientsStore = new MongoClientsStore();
+  readonly clientsStore = new PostgresClientsStore();
   readonly codes = new AuthCodesStore();
   readonly tokens = new TokensStore();
   readonly pendingAuthorizations = new PendingAuthorizationsStore();

@@ -37,7 +37,7 @@ Use `upsert-journal` with these conventions:
 
 Use these established tags where applicable:
 - Project names: `vlms`, `bfs`, `cronrunner`, `ai-debug-tool`, `journaling-service`
-- Technology: `react`, `typescript`, `mongodb`, `docker`, `oauth`
+- Technology: `react`, `typescript`, `postgres`, `docker`, `oauth`
 - Work type: `architecture`, `bug-fix`, `refactor`, `feature`, `investigation`
 
 ### Reading Entries

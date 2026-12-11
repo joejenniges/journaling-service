@@ -51,7 +51,7 @@ export interface PendingAuthorization {
 
 // --- Clients Store (PostgreSQL) ---
 
-export class MongoClientsStore implements OAuthRegisteredClientsStore {
+export class PostgresClientsStore implements OAuthRegisteredClientsStore {
   async getClient(clientId: string): Promise<OAuthClientInformationFull | undefined> {
     const db = getDb();
     const row = await db.query.oauthClients.findFirst({

@@ -2,12 +2,12 @@
 
 A hosted MCP server for storing and retrieving structured journal entries. Serves both the MCP protocol (for AI agents like Claude Code) and a REST API on a single Express server.
 
-Entries are Markdown documents with automatic section parsing, full-text search, version snapshots, and soft deletes. Authentication is handled via Google OAuth with domain restriction.
+Entries are Markdown documents with automatic section parsing, full-text search, version snapshots, and soft deletes. Authentication is handled via Google OAuth, gated by a Workspace domain and/or an email allowlist.
 
 ## Prerequisites
 
 - Node.js 20+
-- MongoDB 7+ (or AWS DocumentDB)
+- PostgreSQL 17 with the [pgvector](https://github.com/pgvector/pgvector) extension (the `pgvector/pgvector:pg17` image has it preinstalled)
 - Google Cloud project with OAuth 2.0 credentials
 
 ## Quick Start
@@ -18,7 +18,7 @@ git clone <repo-url> journaling-service
 cd journaling-service
 npm install
 
-# Start MongoDB (Docker)
+# Start PostgreSQL with pgvector (Docker)
 docker compose up -d
 
 # Configure environment
@@ -33,22 +33,28 @@ npm run start
 npm run dev
 ```
 
-The server starts on port 3100 by default.
+The server starts on port 3100 by default. Database migrations (in `drizzle/`) run automatically on startup, including `CREATE EXTENSION IF NOT EXISTS vector`.
 
 ## Configuration
 
 Copy `.env.example` to `.env` and fill in the values:
 
 ```bash
-# MongoDB connection string
-MONGODB_URI=mongodb://localhost:27017/journaling-service
+# PostgreSQL connection string (database must allow CREATE EXTENSION vector)
+DATABASE_URL=postgresql://postgres:postgres@localhost:5432/journaling-service
 
 # Google OAuth 2.0 credentials (see Google OAuth Setup below)
 GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com
 GOOGLE_CLIENT_SECRET=your-client-secret
 
-# Only users with emails @example.com can authenticate
+# Admits every account in this Google Workspace domain. Leave blank for a
+# personal/single-user deployment: access then narrows to ADMIN_EMAILS.
+# If both are blank, nobody can sign in.
 ALLOWED_DOMAIN=example.com
+
+# Comma-separated admin addresses. Admins can view/edit/delete all journals,
+# and are the entire allowlist when ALLOWED_DOMAIN is blank.
+ADMIN_EMAILS=you@example.com
 
 # Public URL of this server (used for OAuth redirect URIs)
 # In production, set to your HTTPS URL
@@ -88,7 +94,7 @@ curl http://localhost:3100/api/v1/journals/search?q=auth \
   -H "X-Dev-User: alice@example.com"
 ```
 
-This sets the authenticated user to whatever email you provide. No Google credentials required for local development.
+This sets the authenticated user to the email you provide. The address still has to pass the access gates (`ALLOWED_DOMAIN` or `ADMIN_EMAILS`). No Google credentials required for local development.
 
 ## Endpoints
 
@@ -173,11 +179,11 @@ The server implements the [MCP OAuth 2.1 authorization spec](https://modelcontex
 5. Client opens a browser to `/authorize` with PKCE parameters.
 6. Server redirects the browser to Google for sign-in.
 7. Google redirects back to `/auth/google/callback` with an authorization code.
-8. Server verifies the Google token, checks the email domain, and redirects back to the client with its own authorization code.
+8. Server verifies the Google token, checks the email against `ALLOWED_DOMAIN` / `ADMIN_EMAILS`, and redirects back to the client with its own authorization code.
 9. Client exchanges the code at `POST /token` for an access token and refresh token.
 10. Client includes `Authorization: Bearer <token>` on all subsequent MCP requests.
 
-Tokens are stored in MongoDB and survive server restarts. Access and refresh tokens both have a 30-day TTL. Expired tokens are cleaned up automatically via MongoDB TTL indexes.
+Tokens, authorization codes, registered clients, and pending authorizations are stored in PostgreSQL and survive server restarts. Access and refresh tokens both have a 30-day TTL. Expired tokens are rejected on read, and a background task deletes expired rows every 15 minutes.
 
 ## MCP Session Lifecycle
 
@@ -228,20 +234,24 @@ Entries are stored at the path `{userId}/{project}/{filename}`. Duplicate active
 
 ## Search
 
-Full-text search uses MongoDB text indexes with weighted scoring:
+Full-text search uses PostgreSQL `tsvector` with a GIN index. The search vector is computed on write with weighted fields:
 
 | Field | Weight |
 |-------|--------|
-| `title` | 10 |
-| `summary` | 5 |
-| `sections.heading` | 3 |
-| `content` | 1 |
+| `title` | A (highest) |
+| `summary` | B |
+| section headings | C |
+| `content` | D (lowest) |
 
-Search supports filtering by `tags`, `project`, and `userId`. Results are sorted by relevance score.
+Queries are parsed with `websearch_to_tsquery`, so Google-style syntax works: `"quoted phrases"`, `OR`, and `-negation`. Results are ranked with `ts_rank_cd`.
+
+Search supports filtering by `tags` (entries must have all given tags), `project`, and `userId`.
+
+Each journal row also has a nullable `embedding vector(1536)` column (pgvector) reserved for future semantic search. Nothing populates it yet.
 
 ## Version History
 
-Every update snapshots the previous content and summary to a `journal_versions` collection before applying changes. The `version` field increments on each update. This provides cheap insurance against accidental overwrites by AI agents.
+Every update snapshots the previous content and summary to the `journal_versions` table before applying changes. The `version` field increments on each update. This provides cheap insurance against accidental overwrites by AI agents.
 
 ## Production Deployment
 
@@ -250,10 +260,11 @@ Every update snapshots the previous content and summary to a `journal_versions` 
 ```bash
 docker build -t journaling-service .
 docker run -p 3100:3100 \
-  -e MONGODB_URI=mongodb://your-mongo-host:27017/journaling-service \
+  -e DATABASE_URL=postgresql://user:pass@your-pg-host:5432/journaling-service \
   -e GOOGLE_CLIENT_ID=your-client-id \
   -e GOOGLE_CLIENT_SECRET=your-secret \
   -e ALLOWED_DOMAIN=example.com \
+  -e ADMIN_EMAILS=you@example.com \
   -e SERVER_URL=https://journal.example.com \
   -e NODE_ENV=production \
   journaling-service
@@ -263,13 +274,11 @@ docker run -p 3100:3100 \
 
 The server itself runs HTTP. For production, put it behind a reverse proxy (nginx, Caddy, ALB) that terminates TLS. MCP clients expect HTTPS for remote servers.
 
-### DocumentDB
+### Database
 
-Works with AWS DocumentDB (MongoDB-compatible). Use the native MongoDB driver connection string with TLS:
+Any PostgreSQL 17 with pgvector available works (self-hosted `pgvector/pgvector:pg17`, or a managed Postgres that offers the `vector` extension, such as RDS or Cloud SQL). The database user needs permission to run `CREATE EXTENSION vector` on first startup, or the extension must be created ahead of time. Migrations run in-process on startup, which assumes a single instance.
 
-```bash
-MONGODB_URI=mongodb://user:pass@docdb-cluster.region.docdb.amazonaws.com:27017/journaling-service?tls=true&retryWrites=false
-```
+If you switch an existing Postgres data directory to the pgvector image, check for a glibc collation version change and reindex if Postgres warns about it.
 
 ## Scripts
 
@@ -282,7 +291,7 @@ MONGODB_URI=mongodb://user:pass@docdb-cluster.region.docdb.amazonaws.com:27017/j
 | `npm run build:server` | Build server only |
 | `npm run build:client` | Build client only |
 | `npm start` | Run compiled output (serves UI + API on port 3100) |
-| `npm test` | Run tests |
+| `npm test` | Run tests (needs PostgreSQL with pgvector; set `TEST_DATABASE_URL`) |
 | `npm run test:watch` | Run tests in watch mode |
 
 ### Frontend Environment
